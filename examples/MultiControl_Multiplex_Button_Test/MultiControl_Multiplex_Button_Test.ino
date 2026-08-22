@@ -1,68 +1,45 @@
-// MultiControl multiplexed buttons test
+// Read 24 buttons from three CD4051 multiplexers sharing select pins.
+// Wire each multiplexer common pin to one entry in inputPins.
+
 #include "MultiControl.h"
-MultiControl controlPads[24];
-int lastReading[24];
-int inputPins[] = {15, 16, 17};
+
+const uint8_t NUM_BUTTONS = 24;
+const uint8_t inputPins[] = {15, 16, 17};
+MultiControl buttons[NUM_BUTTONS];
 
 void setup() {
   Serial.begin(115200);
-  delay(1000); // give time to bring up serial monitor
-  for (int i=0; i<24; i++) { // setup the GPIO pins
-    controlPads[i].setMuxControlPins(12, 13, 14); // 34, 37, 38
-    controlPads[i].setPin(inputPins[(int)(i/8)]);
-    controlPads[i].setMuxChannel(i);
-    
-    // Serial.println("chan " + String(controlPads[i].getMuxChannel()));
-    // Serial.println("read pin " + String(controlPads[i].getPin()));
-    // Serial.println("ctrl pin 1 " + String(controlPads[i].getMuxControlPin(0)));
-    // Serial.println("ctrl pin 2 " + String(controlPads[i].getMuxControlPin(1)));
-    // Serial.println("ctrl pin 3 " + String(controlPads[i].getMuxControlPin(2)));
-    
+  delay(500);
+
+  for (uint8_t i = 0; i < NUM_BUTTONS; i++) {
+    buttons[i].setPin(inputPins[i / 8]);
+    buttons[i].setMuxControlPins(12, 13, 14);
+    buttons[i].setMuxChannel(i % 8);
   }
-  Serial.println("MultiControl Multiplexed Buttons Test");
-  
+
+  Serial.println("MultiControl multiplexed buttons");
 }
 
 void loop() {
-  for (int i=0; i<24; i++) {
-    int reading = controlPads[i].readMuxButton();
-
-    // Report button state changes
-    if (reading != lastReading[i]) {
-      lastReading[i] = reading;
-      Serial.print("Chan ");
-      Serial.print(controlPads[i].getMuxChannel());
-      Serial.print(": ");
-      Serial.println(reading == 0 ? "PRESSED" : "RELEASED");
+  for (uint8_t i = 0; i < NUM_BUTTONS; i++) {
+    int state = buttons[i].readChanged();
+    if (state >= 0) {
+      Serial.print("Button ");
+      Serial.print(i);
+      Serial.println(state == 0 ? " pressed" : " released");
     }
 
-    // Check for double-click
-    if (controlPads[i].isDoubleClicked()) {
-      Serial.print("Chan ");
-      Serial.print(controlPads[i].getMuxChannel());
-      Serial.println(": DOUBLE-CLICK");
-    }
-
-    // Check for hold
-    if (controlPads[i].isHeld()) {
-      Serial.print("Chan ");
-      Serial.print(controlPads[i].getMuxChannel());
-      Serial.println(": HOLD");
-    }
-
-    // Check for long-press start
-    if (controlPads[i].isLongPressed() && reading == 0) {
-      // Only print once when long-press starts (reading==0 means still pressed)
-      static bool longPressReported[24] = {false};
-      if (!longPressReported[i]) {
-        Serial.print("Chan ");
-        Serial.print(controlPads[i].getMuxChannel());
-        Serial.println(": LONG-PRESS");
-        longPressReported[i] = true;
-      }
-      if (reading == 1) longPressReported[i] = false;
-    }
+    if (buttons[i].isDoubleClicked()) printGesture(i, "double-click");
+    if (buttons[i].isHeld()) printGesture(i, "hold");
+    if (buttons[i].wasLongPressed()) printGesture(i, "long-press released");
   }
 
-  delay(10);
+  delay(3);
+}
+
+void printGesture(uint8_t button, const char* gesture) {
+  Serial.print("Button ");
+  Serial.print(button);
+  Serial.print(": ");
+  Serial.println(gesture);
 }

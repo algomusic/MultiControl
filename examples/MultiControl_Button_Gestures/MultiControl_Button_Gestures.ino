@@ -1,92 +1,30 @@
-// MultiControl Button Gestures Example
-// Demonstrates click, double-click, hold, and long-press detection
+// MultiControl button gestures
+// Wire a momentary button between BUTTON_PIN and GND.
 
 #include "MultiControl.h"
 
-const int BUTTON_PIN = 13;
-MultiControl button(BUTTON_PIN, _BUTTON);
-
-// Optimistic single-click tracking
-static bool actionDone = false;
-static int counter = 0;
+const uint8_t BUTTON_PIN = 13;
+MultiControl button(BUTTON_PIN, 2);
 
 void setup() {
   Serial.begin(115200);
-  delay(1000);
-  Serial.println("=== Button Gestures Demo ===");
-  Serial.println("Single-click: OPTIMISTIC (instant) + CONSERVATIVE (350ms delay)");
-  Serial.println("Double-click: Two presses within 350ms");
-  Serial.println("Hold: 500ms (one-shot)  |  Long-press: 1000ms (continuous)");
-  Serial.println();
+  delay(500);
+  Serial.println("Click, double-click, or hold the button");
 }
 
 void loop() {
+  // Poll every pass so debounce and gesture timers keep updating.
   button.readButton();
 
-  // --- OPTIMISTIC SINGLE-CLICK: instant response, undo on double-click ---
-  if (button.isPressed() && !actionDone && !button.isLongPressed()) {
-    counter++;
-    Serial.print("[OPTIMISTIC] Instant! Counter=");
-    Serial.println(counter);
-    actionDone = true;
+  if (button.wasSingleClicked()) Serial.println("Single click");
+  if (button.isDoubleClicked()) Serial.println("Double click");
+  if (button.isHeld()) Serial.println("Hold started");
+  if (button.wasHeld()) Serial.println("Released after hold");
+  if (button.wasLongPressed()) {
+    Serial.print("Long press: ");
+    Serial.print(button.getLastPressDuration());
+    Serial.println(" ms");
   }
 
-  if (button.isDoubleClicked()) {
-    counter--;  // undo optimistic action
-    Serial.print("[DOUBLE-CLICK] Undo, then +10. Counter=");
-    counter += 10;
-    Serial.println(counter);
-  }
-
-  if (!button.isPressed() && !button.isClickPending()) {
-    actionDone = false;
-  }
-
-  // --- CONSERVATIVE SINGLE-CLICK: waits for double-click window to expire ---
-  if (button.wasSingleClicked()) {
-    Serial.println("[CONSERVATIVE] Single-click confirmed");
-  }
-
-  // --- HOLD: one-shot event at 500ms ---
-  if (button.isHeld()) {
-    Serial.println("[HOLD] Triggered");
-  }
-
-  // --- LONG-PRESS: continuous state at 1000ms ---
-  static bool longPressActive = false;
-  if (button.isLongPressed() && !longPressActive) {
-    Serial.println("[LONG-PRESS] Started");
-    longPressActive = true;
-  }
-  if (!button.isLongPressed() && longPressActive) {
-    Serial.println("[LONG-PRESS] Ended");
-    longPressActive = false;
-  }
-
-  // --- WAS HELD: fires on release if button was held ---
-  if (button.wasHeld()) {
-    Serial.println("[RELEASED] After hold");
-  }
-
-  delay(10);
+  delay(3);
 }
-
-// =============================================================================
-// USAGE PATTERNS
-// =============================================================================
-//
-// OPTIMISTIC SINGLE-CLICK (instant + double-click support):
-//   if (button.isPressed() && !done) { doAction(); done = true; }
-//   if (button.isDoubleClicked()) { undoAction(); doDoubleAction(); }
-//   if (!button.isPressed() && !button.isClickPending()) { done = false; }
-//
-// CONSERVATIVE SINGLE-CLICK (delayed but certain):
-//   if (button.wasSingleClicked()) { doAction(); }
-//   if (button.isDoubleClicked()) { doDoubleAction(); }
-//
-// HOLD vs CLICK:
-//   if (button.isHeld()) { enterEditMode(); }
-//   if (button.wasSingleClicked()) { toggleValue(); }
-//
-// LONG-PRESS CONTINUOUS ACTION:
-//   if (button.isLongPressed()) { value++; delay(100); }
