@@ -739,7 +739,7 @@ class MultiControl {
      * Suppresses false OFF transitions caused by capacitive coupling when
      * multiple pads are touched simultaneously. The touch state cannot
      * transition to OFF within this period after going ON.
-     * @param ms Minimum hold time in milliseconds (default 50, 0 = disabled)
+     * @param ms Minimum hold time in milliseconds (default 30, 0 = disabled)
      */
     void setTouchMinHold(uint16_t ms) {
       _touchMinHoldMs = ms;
