@@ -133,6 +133,7 @@ class MultiControl {
       // Sync Gray code state to actual pin levels
       _encState = (digitalRead(_pin) << 1) | digitalRead(_encoderPinB);
       _encAccum = 0;
+      _encHasLastDetent = false;
       if (buttonPin > 0) {
         _encoderButtonPin = buttonPin;
         _encoderHasButton = true;
@@ -215,17 +216,19 @@ class MultiControl {
 
           // Acceleration: scale step size by turning speed
           if (_encAccelEnabled) {
-            unsigned long now = millis();
-            if (_encLastDetentTime > 0) {
-              unsigned long interval = now - _encLastDetentTime;
-              if (interval > 0 && interval < _encAccelThreshold) {
-                float speed = 1.0f + (_encAccelFactor - 1.0f) * (1.0f - (float)interval / (float)_encAccelThreshold);
+            uint32_t now = (uint32_t)micros();
+            if (_encHasLastDetent && _encAccelThreshold > 0) {
+              uint32_t interval = now - _encLastDetentTime;
+              const uint64_t thresholdUs = (uint64_t)_encAccelThreshold * 1000U;
+              if ((uint64_t)interval < thresholdUs) {
+                float speed = 1.0f + (_encAccelFactor - 1.0f) * (1.0f - (float)interval / (float)thresholdUs);
                 int accelStep = (int)(speed + 0.5f);  // round instead of truncate
                 if (accelStep < 1) accelStep = 1;
                 step = (step > 0) ? accelStep : -accelStep;
               }
             }
             _encLastDetentTime = now;
+            _encHasLastDetent = true;
           }
 
           _encoderPosition += step;
@@ -893,6 +896,43 @@ class MultiControl {
       return val;
     }
 
+    /** Slow-turn reduction from 0 (absolute, default) to 1 (99% reduction).
+     * Fast sweeps recover full speed. Set before selecting the pickup bank.
+     */
+    void setPotSensitivity(float amount) {
+      amount = constrain(amount, 0.0f, 0.99f);
+      if (amount == _potSensitivity) return;
+      _potSensitivity = amount;
+      _physicalPot = -1;
+      _finePot = _potValue;
+    }
+
+    /** Restore a fractional pickup target in the selected bank (0 to 1). */
+    void setPotPickupFloat(float value) {
+      const float target = constrain(value, 0.0f, 1.0f) * 1022.0f;
+      setCurrentBankValue((int)(target + 0.5f));
+      setBank(_bank);
+      _finePot = target;
+    }
+
+    /** Normalised reading including fractional movement. Negative codes pass through. */
+    float readPotFloat() {
+      const int value = readPot();
+      if (value < 0) return value;
+      return min(1.0f, (_potSensitivity ? _finePot : (float)value) / 1022.0f);
+    }
+
+    /** Same as readPotFloat(), returning -1 when unchanged. */
+    float readPotFloatChanged() {
+      const float previous = _potSensitivity ? _finePot : (float)_potValue;
+      const float value = readPotFloat();
+      if (value < 0) return value;
+      return previous == (_potSensitivity ? _finePot : (float)_potValue) ? -1.0f : value;
+    }
+
+    /** Relative movement scale of the last accepted step, for optional detents. */
+    float getPotMovementScale() const { return _potSensitivity ? _potScale : 1.0f; }
+
     /* Read the potentiometer value
     * @return The potentiometer value: 0 to 1023, or -1 if bank has been changed
     */
@@ -924,6 +964,7 @@ class MultiControl {
         responsiveValue = 0;
         smoothValue = 0;
         int retVal = 0;
+        if (_potSensitivity) return adaptivePot(retVal);
         retVal = checkBank(retVal);
         if (retVal >= 0) setValue(retVal);
         return retVal;
@@ -932,6 +973,7 @@ class MultiControl {
         responsiveValue = 511;
         smoothValue = 511;
         int retVal = 1022;
+        if (_potSensitivity) return adaptivePot(retVal);
         retVal = checkBank(retVal);
         if (retVal >= 0) setValue(retVal);
         return retVal;
@@ -946,6 +988,9 @@ class MultiControl {
       int bankVal = retVal;
       if (retVal < 20) bankVal = 0;
       else if (retVal > 1003) bankVal = 1022;
+
+      // Retain fine steps near the ends. The sticky ADC branches handle the stops.
+      if (_potSensitivity) return adaptivePot(retVal);
 
       // Output hysteresis - suppress small fluctuations except near edges
       if (abs(retVal - _potValue) < _potHysteresis && retVal > 2 && retVal < 1020) {
@@ -1120,6 +1165,12 @@ class MultiControl {
       _prevLatchedValue = -1;  // reset movement tracking
       // Sync _potValue with new bank's value to ensure hysteresis works correctly
       _potValue = _bankValues[_bank];
+      _finePot = _potValue;
+      _physicalPot = -1;
+      if (_potSensitivity) {
+        _firstLatchValue = -1;
+        _firstLatchChanged = false;
+      }
       // Serial.println("Bank changed. Current bank: " + String(_bank) + " Value: " + String(getValue()));
     }
 
@@ -1234,6 +1285,44 @@ class MultiControl {
     int _maxTouchValue = 0; 
     int _prevTouchValue = 0;
     uint8_t _controlType = 0; // 0 = touch, 1 = pot, 2 = button, 3 = switch, 4 = muxButton
+    float _potSensitivity = 0, _finePot = 0, _potScale = 1;
+    int _physicalPot = -1;
+    uint32_t _potMovedAt = 0;
+
+    int adaptivePot(int physical) {
+      const bool pickup = _bankChanged && _latchEnabled;
+      const int accepted = checkBank(physical);
+      if (accepted < 0) return accepted;
+      const uint32_t now = micros();
+      if (_physicalPot < 0 || pickup) {
+        _potScale = 1;
+        if (!pickup) _finePot = physical;
+      } else {
+        const int delta = physical - _physicalPot;
+        if (!delta || (abs(delta) < _potHysteresis && physical != 0 && physical != 1022))
+          return _potValue;
+        // Measure between accepted movements. Ignore idle time beyond 120 ms.
+        uint32_t elapsed = now - _potMovedAt;
+        if (elapsed > 120000) elapsed = 120000;
+        const float speed = abs(delta) * 1000000.0f / (elapsed + 1);
+        float fast = constrain((speed - 120.0f) / 880.0f, 0.0f, 1.0f);
+        fast *= fast * (3.0f - 2.0f);
+        _potScale = 1.0f - _potSensitivity * (1.0f - fast);
+        _finePot += delta * _potScale;
+        // Close accumulated offset on a sweep, never moving against the turn.
+        const float gap = physical - _finePot;
+        if (gap * delta > 0)
+          _finePot += fast * constrain(gap, -(float)abs(delta), (float)abs(delta));
+      }
+      if (physical == 0 || physical == 1022) _finePot = physical;
+      _finePot = constrain(_finePot, 0.0f, 1022.0f);
+      _physicalPot = physical;
+      _potMovedAt = now;
+      const int result = (int)(_finePot + 0.5f);
+      setValue(result);
+      return result;
+    }
+
     int _potValue = 0; // 0 - 1023
     int _potHysteresis = 3; // Minimum change required to report new value (default 3, increase for less jitter)
     int8_t _switchValue = 0; // 0 - 1
@@ -1286,7 +1375,8 @@ class MultiControl {
     bool _encAccelEnabled = false;
     float _encAccelFactor = 5.0;    // Max multiplier at full speed
     unsigned long _encAccelThreshold = 200; // ms — detent intervals below this trigger acceleration
-    unsigned long _encLastDetentTime = 0;   // Timestamp of last completed detent
+    uint32_t _encLastDetentTime = 0;        // microseconds; unsigned subtraction handles rollover
+    bool _encHasLastDetent = false;
     bool encoderToWrap = false;              // Wrap encoder position at range boundaries
     uint16_t _touchBaseline = 65535;  // Start high, will be reduced by actual readings
     // Touch hysteresis and debouncing
